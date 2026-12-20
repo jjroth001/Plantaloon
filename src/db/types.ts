@@ -39,6 +39,17 @@ export type PotMaterial = 'plastic' | 'terracotta' | 'glazed' | 'glass' | 'other
 /** A cutting's progress: rooting → rooted → (potted up: becomes a normal plant). */
 export type PropStage = 'rooting' | 'rooted';
 
+export type SharedPot = {
+  id: string;
+  name: string | null;
+  /** File name inside the app's photos folder, if the pot has its own photo. */
+  photoFile: string | null;
+  photoWidth: number | null;
+  photoHeight: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type Plant = {
   id: string;
   roomId: string;
@@ -54,6 +65,8 @@ export type Plant = {
   inGround: boolean;
   /** Plants with the same id grow in one pot and are watered and fed together. */
   sharedPot: string | null;
+  /** When the "bring inside" cold alert was checked off for this plant (unix ms). */
+  coldDismissedAt: number | null;
   /** Its own spot, where it differs from the room; null = same as the room. */
   spotLight: LightTier | null;
   spotLux: number | null;

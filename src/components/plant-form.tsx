@@ -21,7 +21,14 @@ import {
 import { Radius, Spacing } from '@/constants/theme';
 import { newCustomTask } from '@/db/garden';
 import { displayName } from '@/catalog';
-import { POT_MATERIAL, type Plant, type PotMaterial, type Room, type Task } from '@/db/types';
+import {
+  POT_MATERIAL,
+  type Plant,
+  type PotMaterial,
+  type Room,
+  type SharedPot,
+  type Task,
+} from '@/db/types';
 import {
   diameterCm,
   isInGround,
@@ -49,6 +56,7 @@ export function PlantForm({
   pausedInWinter,
   unit,
   mateCandidates,
+  pots,
   section,
   inFold,
 }: {
@@ -59,6 +67,8 @@ export function PlantForm({
   unit: LengthUnit;
   /** Other plants that could share this pot (the form shows those in the chosen room). */
   mateCandidates: Plant[];
+  /** Existing shared pots, so joining one prefills its name. */
+  pots?: ReadonlyMap<string, SharedPot>;
   namePlaceholder: string;
   /** Feeding pauses over winter for this kind of plant. */
   pausedInWinter: boolean;
@@ -214,12 +224,15 @@ export function PlantForm({
                       const pot = p.sharedPot
                         ? mates.filter((m) => m.sharedPot === p.sharedPot).map((m) => m.id)
                         : [p.id];
-                      set(
-                        'potMates',
-                        value.potMates.includes(p.id)
-                          ? value.potMates.filter((id) => !pot.includes(id))
-                          : [...new Set([...value.potMates, ...pot])],
-                      );
+                      const removing = value.potMates.includes(p.id);
+                      const nextMates = removing
+                        ? value.potMates.filter((id) => !pot.includes(id))
+                        : [...new Set([...value.potMates, ...pot])];
+                      const existingName =
+                        !removing && !value.potName?.trim() && p.sharedPot
+                          ? (pots?.get(p.sharedPot)?.name ?? '')
+                          : value.potName;
+                      onChange({ ...value, potMates: nextMates, potName: existingName });
                     }}
                   />
                 ))}
@@ -227,6 +240,15 @@ export function PlantForm({
               <ThemedText type="caption" color="textSecondary">
                 Plants in one pot are watered and fed together, at the pace of the thirstiest.
               </ThemedText>
+              {value.potMates.length > 0 && (
+                <TextField
+                  label="Pot name (optional)"
+                  value={value.potName ?? ''}
+                  onChangeText={(potName) => set('potName', potName)}
+                  placeholder="e.g. Patio herb planter"
+                  maxLength={40}
+                />
+              )}
             </Field>
           )}
         </>

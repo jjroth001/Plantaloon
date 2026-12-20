@@ -1,6 +1,6 @@
 import type { Room } from '@/db/types';
 
-import { checkSpot, effectiveLight, spotOf } from './spot';
+import { checkSpot, effectiveLight, isColdDismissed, spotOf } from './spot';
 
 const room: Room = {
   id: 'r',
@@ -108,4 +108,35 @@ test('indoor settings left on an outdoor room are ignored', () => {
   const patio = { ...room, name: 'Patio', outdoor: true, draught: true, humidity: 'dry' } as Room;
   const icons = checkSpot(fern, patio, { ...opts, lows: Array(12).fill(20) }).map((c) => c.icon);
   expect(icons).toEqual(['sun-horizon']);
+});
+
+test('outdoor plants in the ground never trigger the urgent bring-inside alert', () => {
+  const garden = { ...room, name: 'Garden', outdoor: true } as Room;
+  const lows = [-2, -1, 2, 6, 10, 14, 17, 16, 12, 7, 2, -1];
+  const inGroundSpot = spotOf(garden, { ...sameAsRoom, inGround: true });
+  const coldChecks = checkSpot(fern, inGroundSpot, { ...opts, lows, month: 9 });
+  expect(coldChecks.some((c) => c.urgent)).toBe(false);
+  expect(coldChecks[0].text).not.toMatch(/bring it inside/i);
+  const nextMonthChecks = checkSpot(fern, inGroundSpot, { ...opts, lows, month: 7 });
+  expect(nextMonthChecks[0].text).not.toMatch(/bring it inside/i);
+  const noAreaChecks = checkSpot(fern, inGroundSpot, opts);
+  expect(noAreaChecks[0].text).not.toMatch(/bring it in/i);
+});
+
+test('cold alert dismissal lasts for the current cold spell and resets next season', () => {
+  // Cold for fern (minTempC 15) in Sep–May (months 8..11 and 0..4), warm in Jun–Aug (5, 6, 7).
+  const lows = [2, 3, 6, 10, 13, 16, 18, 17, 13, 9, 5, 3];
+  const oct15 = new Date(2026, 9, 15).getTime();
+  expect(isColdDismissed(null, lows, 15, '2026-10-15')).toBe(false);
+  expect(isColdDismissed(oct15, lows, 15, '2026-10-20')).toBe(true);
+  // Stays dismissed across winter and across the year boundary.
+  expect(isColdDismissed(oct15, lows, 15, '2026-12-19')).toBe(true);
+  expect(isColdDismissed(oct15, lows, 15, '2027-02-10')).toBe(true);
+  // Next autumn (after warm Jun–Aug), the cold alert returns.
+  expect(isColdDismissed(oct15, lows, 15, '2027-09-05')).toBe(false);
+  expect(isColdDismissed(oct15, lows, 15, '2027-10-15')).toBe(false);
+  // Climate where every month is cold: stays dismissed for the year, then returns.
+  const alwaysCold = Array(12).fill(5);
+  expect(isColdDismissed(oct15, alwaysCold, 15, '2026-12-19')).toBe(true);
+  expect(isColdDismissed(oct15, alwaysCold, 15, '2027-10-15')).toBe(false);
 });

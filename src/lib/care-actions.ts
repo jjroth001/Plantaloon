@@ -13,7 +13,7 @@ import { planReminders } from './reminders';
  * needs care today (so a reminder still showing is out of date).
  */
 export function reminderPlan(garden: Garden, settings: Settings, today: string, now = Date.now()) {
-  const tasks = mergeSharedPots(buildTasks(garden, settings.hemisphere, today));
+  const tasks = mergeSharedPots(buildTasks(garden, settings.hemisphere, today), garden.pots);
   return {
     reminders: planReminders(tasks, today, settings.reminderMinute, now),
     nothingDue: !tasks.some((t) => t.days <= 0),

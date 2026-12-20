@@ -11,9 +11,11 @@ import { backupHeader, parseBackupHeader, parsePhotoLine, restoreTables } from '
 import {
   addPhoto,
   advanceCutting,
+  dismissColdWarning,
   newCustomTask,
   potMates,
   potUpCutting,
+  restoreColdWarning,
   setPotMates,
   setHealth,
   completeTask,
@@ -33,6 +35,7 @@ import {
   archivePlant,
   restorePlant,
   updatePlant,
+  updateSharedPot,
   type NewPlant,
 } from './garden';
 import { getSettings, setSetting } from './settings';
@@ -438,20 +441,126 @@ test('shared pots: aligned schedules, watered and skipped together, one row on T
   // Other reminders stay separate.
   expect(await skipTask(db, b, 'rotate', 2, T0 + 7 * DAY)).toHaveLength(1);
 
-  const merged = mergeSharedPots(buildTasks(garden, 'north', today(1))).filter(
+  const merged = mergeSharedPots(buildTasks(garden, 'north', today(1)), garden.pots).filter(
     (t) => t.task === 'water',
   );
   expect(merged).toHaveLength(1);
-  expect(merged[0].name).toBe('Philo & Pothos (shared pot)');
+  // Without a custom name, shows "Shared pot" rather than individual plant names.
+  expect(merged[0].name).toBe('Shared pot');
   expect(merged[0].members).toHaveLength(2);
 
-  // Leaving (or deleting) leaves a single plant on its own again.
-  await setPotMates(db, a, [], T0 + 2 * DAY);
+  // Naming the pot shows the pot name (and its photo) on Today.
+  const potId = garden.plants[0].sharedPot!;
+  await updateSharedPot(
+    db,
+    potId,
+    { name: 'Kitchen Herb Planter', photo: { file: 'pot.jpg', width: 100, height: 100 } },
+    T0 + DAY,
+  );
+  garden = await loadGarden(db);
+  const named = mergeSharedPots(buildTasks(garden, 'north', today(1)), garden.pots).filter(
+    (t) => t.task === 'water',
+  );
+  expect(named[0].name).toBe('Kitchen Herb Planter');
+  expect(named[0].potPhoto).toBe('pot.jpg');
+
+  // Adding a third plant keeps the pot's name and photo.
+  const c = await createPlant(db, pothos(roomId, { nickname: 'Ivy' }), T0);
+  await setPotMates(db, a, [b, c], T0 + DAY);
+  garden = await loadGarden(db);
+  expect(garden.pots.get(potId)).toMatchObject({
+    name: 'Kitchen Herb Planter',
+    photoFile: 'pot.jpg',
+  });
+  // Removing one plant still keeps the pot's name and photo.
+  await setPotMates(db, a, [b], T0 + DAY);
+  garden = await loadGarden(db);
+  expect(garden.pots.get(potId)).toMatchObject({
+    name: 'Kitchen Herb Planter',
+    photoFile: 'pot.jpg',
+  });
+
+  // Replacing or clearing the pot photo returns the old file for cleanup.
+  expect(
+    await updateSharedPot(
+      db,
+      potId,
+      { photo: { file: 'pot2.jpg', width: 200, height: 200 } },
+      T0 + DAY,
+    ),
+  ).toBe('pot.jpg');
+
+  // Leaving (or deleting) dissolves the pot and returns its orphaned photo file.
+  expect(await setPotMates(db, a, [], T0 + 2 * DAY)).toEqual(['pot2.jpg']);
   garden = await loadGarden(db);
   expect(garden.plants.every((p) => p.sharedPot === null)).toBe(true);
-  await setPotMates(db, a, [b], T0 + 3 * DAY);
-  await deletePlant(db, b);
-  expect((await loadGarden(db)).plants[0].sharedPot).toBeNull();
+  expect(garden.pots.size).toBe(0);
+
+  await setPotMates(db, a, [b], T0 + 3 * DAY, { name: 'Window Box' });
+  const newPotId = (await loadGarden(db)).plants[0].sharedPot!;
+  await updateSharedPot(
+    db,
+    newPotId,
+    { photo: { file: 'box.jpg', width: 100, height: 100 } },
+    T0 + 3 * DAY,
+  );
+  expect(await deletePlant(db, b)).toEqual(['box.jpg']);
+  garden = await loadGarden(db);
+  expect(garden.plants[0].sharedPot).toBeNull();
+  expect(garden.pots.size).toBe(0);
+});
+
+test('cold alert completion persists across pot-mates and supports undo', async () => {
+  const { db, roomId } = await setup();
+  const a = await createPlant(db, pothos(roomId, { nickname: 'Citrus' }), T0);
+  const b = await createPlant(db, pothos(roomId, { nickname: 'Rosemary' }), T0);
+  await setPotMates(db, a, [b], T0);
+
+  const prev = await dismissColdWarning(db, [a], T0 + DAY);
+  expect(prev).toHaveLength(2);
+  let garden = await loadGarden(db);
+  expect(garden.plants.every((p) => p.coldDismissedAt === T0 + DAY)).toBe(true);
+
+  await restoreColdWarning(db, prev, T0 + 2 * DAY);
+  garden = await loadGarden(db);
+  expect(garden.plants.every((p) => p.coldDismissedAt === null)).toBe(true);
+});
+
+test('backup round trip preserves shared pot names, photos, and cold dismissals', async () => {
+  const { db, roomId } = await setup();
+  const a = await createPlant(db, pothos(roomId, { nickname: 'Basil' }), T0);
+  const b = await createPlant(db, pothos(roomId, { nickname: 'Mint' }), T0);
+  await setPotMates(db, a, [b], T0, { name: 'Herb Bowl' });
+  const potId = (await loadGarden(db)).plants[0].sharedPot!;
+  await updateSharedPot(
+    db,
+    potId,
+    { photo: { file: 'herbs.jpg', width: 120, height: 120 } },
+    T0,
+  );
+  await dismissColdWarning(db, [a], T0 + DAY);
+
+  const header = parseBackupHeader(JSON.stringify(await backupHeader(db, T0)));
+  const fresh = openTestDatabase();
+  await restoreTables(fresh, header);
+  const garden = await loadGarden(fresh);
+  expect(garden.pots.get(potId)).toMatchObject({ name: 'Herb Bowl', photoFile: 'herbs.jpg' });
+  expect(garden.plants.every((p) => p.coldDismissedAt === T0 + DAY)).toBe(true);
+
+  // Older backups without the shared_pot table still backfill shared_pot rows on restore.
+  const old = JSON.parse(JSON.stringify(header));
+  delete old.tables.shared_pot;
+  old.format = 6;
+  const freshOld = openTestDatabase();
+  await restoreTables(freshOld, parseBackupHeader(JSON.stringify(old)));
+  expect((await loadGarden(freshOld)).pots.has(potId)).toBe(true);
+
+  // Tampered shared_pot photo_file path is stripped on restore.
+  const tampered = JSON.parse(JSON.stringify(header));
+  tampered.tables.shared_pot[0].photo_file = '../evil.jpg';
+  const freshTampered = openTestDatabase();
+  await restoreTables(freshTampered, parseBackupHeader(JSON.stringify(tampered)));
+  expect((await loadGarden(freshTampered)).pots.get(potId)?.photoFile).toBeNull();
 });
 
 test('editing a pot-mate: lining up uses the new edit, and the pot moves as one', async () => {

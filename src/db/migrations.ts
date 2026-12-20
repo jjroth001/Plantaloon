@@ -133,6 +133,27 @@ const MIGRATIONS: string[] = [
   `
   CREATE INDEX IF NOT EXISTS entry_type_plant_at ON entry (type, plant_id, at);
   `,
+
+  // 9: nameable shared pot folders with their own photo; dismissable cold alerts
+  `
+  CREATE TABLE shared_pot (
+    id            TEXT PRIMARY KEY NOT NULL,
+    name          TEXT,
+    photo_file    TEXT,
+    photo_width   INTEGER,
+    photo_height  INTEGER,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+  );
+
+  INSERT OR IGNORE INTO shared_pot (id, name, created_at, updated_at)
+  SELECT shared_pot, NULL, MIN(created_at), MAX(updated_at)
+  FROM plant
+  WHERE shared_pot IS NOT NULL
+  GROUP BY shared_pot;
+
+  ALTER TABLE plant ADD COLUMN cold_dismissed_at INTEGER;
+  `,
 ];
 
 /** The migration SQL in order (for tests that build a database from scratch). */

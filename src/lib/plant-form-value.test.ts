@@ -30,6 +30,12 @@ test('closed folds summarise their section in a line', () => {
   expect(sectionSummary('pot', { ...value, roomId: 'g', inGround: true }, context)).toBe(
     'Planted in the ground',
   );
+  expect(
+    sectionSummary('pot', { ...value, potMates: ['b'], potName: 'Herb planter' }, {
+      ...context,
+      plants: [{ id: 'b', nickname: 'Basil', speciesId: null, groupId: 'herbs' } as never],
+    }),
+  ).toBe('Medium, terracotta · Herb planter');
   expect(sectionSummary('care', value, context)).toBe('Water every week · feed every month');
   expect(sectionSummary('extras', value, context)).toBe('Repot every 2 years');
   expect(sectionSummary('extras', { ...value, extras: [] }, context)).toBe('None');

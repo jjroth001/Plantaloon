@@ -22,11 +22,14 @@ import { ThemedText } from '@/components/themed-text';
 import { Button } from '@/components/ui';
 import {
   deletePlant,
+  potMates,
   removeSchedule,
+  restoreColdWarning,
   setPotMates,
   setSchedule,
   syncPotDetails,
   updatePlant,
+  updateSharedPot,
 } from '@/db/garden';
 import { useSettings } from '@/db/use-settings';
 import { useGarden } from '@/hooks/use-garden';
@@ -58,6 +61,9 @@ export default function EditPlant() {
   const initialMates = plant.sharedPot
     ? plants.filter((p) => p.sharedPot === plant.sharedPot && p.id !== plant.id).map((p) => p.id)
     : [];
+  const initialPotName = plant.sharedPot
+    ? (garden.data?.pots.get(plant.sharedPot)?.name ?? '')
+    : '';
   const care = careFor(plant.groupId, plant.speciesId);
   const initialExtras = schedules
     .filter((x) => x.task !== 'water' && x.task !== 'fertilize' && x.enabled)
@@ -75,6 +81,7 @@ export default function EditPlant() {
     potDiameter: formatDiameter(plant.potDiameterCm, unit),
     inGround: plant.inGround,
     potMates: initialMates,
+    potName: initialPotName,
     water: schedule('water'),
     fertilize: schedule('fertilize'),
     extras: initialExtras,
@@ -119,6 +126,7 @@ export default function EditPlant() {
     rooms: rooms,
     unit,
     mateCandidates,
+    pots: garden.data?.pots,
     namePlaceholder: displayName({ ...plant, nickname: null }),
     pausedInWinter: !(care.fertilize?.winter ?? false),
     inFold: true,
@@ -142,14 +150,17 @@ export default function EditPlant() {
   const save = async () => {
     setBusy(true);
     try {
+      const nextRoomId = value.roomId ?? plant.roomId;
+      const roomChanged = nextRoomId !== plant.roomId;
       await updatePlant(db, plant.id, {
         nickname: value.nickname,
-        roomId: value.roomId ?? plant.roomId,
+        roomId: nextRoomId,
         potSize: value.potSize,
         potDrainage: value.potDrainage,
         potMaterial: value.potMaterial,
         potDiameterCm: diameterCm(value.potDiameter, unit),
         inGround: ground,
+        ...(roomChanged ? { coldDismissedAt: null } : {}),
         spotLight: spot.light,
         // A measured reading only stands while its light is kept.
         spotLux: spot.light != null ? spot.lux : null,
@@ -162,12 +173,27 @@ export default function EditPlant() {
       const mates = ground ? [] : value.potMates;
       const matesChanged =
         mates.length !== initialMates.length || mates.some((m) => !initialMates.includes(m));
+      const potNameChanged = (value.potName ?? '').trim() !== initialPotName.trim();
       await setSchedule(db, plant.id, 'water', value.water);
       await setSchedule(db, plant.id, 'fertilize', value.fertilize);
       // After the schedules, so lining up the pot takes this edit into account.
-      if (matesChanged) await setPotMates(db, plant.id, mates);
+      if (matesChanged) {
+        const orphaned = await setPotMates(db, plant.id, mates, undefined, {
+          name: value.potName,
+        });
+        deletePhotoFiles(orphaned);
+      } else if (plant.sharedPot && potNameChanged && mates.length > 0) {
+        await updateSharedPot(db, plant.sharedPot, { name: value.potName });
+      }
       // One pot: the same room, spot, size and material for every plant in it.
       await syncPotDetails(db, plant.id);
+      if (roomChanged && mates.length > 0) {
+        const everyone = await potMates(db, plant.id);
+        await restoreColdWarning(
+          db,
+          everyone.map((plantId) => ({ plantId, coldDismissedAt: null })),
+        );
+      }
       for (const extra of namedExtras(value.extras)) {
         await setSchedule(db, plant.id, extra.task, {
           intervalDays: extra.intervalDays,

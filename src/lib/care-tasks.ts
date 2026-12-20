@@ -1,9 +1,10 @@
 import { careFor, displayName } from '@/catalog';
 import { historyKey, type Garden } from '@/db/garden';
-import type { Photo, Plant, Room, Task } from '@/db/types';
+import type { Photo, Plant, Room, SharedPot, Task } from '@/db/types';
 
 import { dateOf } from './dates';
 import { daysUntil, nextDue, suggestLongerInterval, type Hemisphere } from './schedule';
+import { potDisplayName } from './shared-pots';
 
 export type CareTask = {
   plant: Plant;
@@ -20,6 +21,10 @@ export type CareTask = {
   lastDoneAt: number | null;
   /** For a shared pot: every plant in it (watering and feeding are done for all). */
   members?: Plant[];
+  /** Set when this task represents a merged shared pot (watering / feeding). */
+  sharedPotId?: string | null;
+  /** The shared pot's own photo file, if set. */
+  potPhoto?: string | null;
   /** A longer interval to suggest after repeated "not yet"s, or null. */
   suggestion: number | null;
   cover: Photo | undefined;
@@ -88,12 +93,15 @@ export function buildTasks(garden: Garden, hemisphere: Hemisphere, today: string
 }
 
 /**
- * Shows each shared pot's watering and feeding once ("Pothos & Fern (shared pot)"), due when
- * its thirstiest plant is due. Other tasks stay per plant.
+ * Shows each shared pot's watering and feeding once under the pot's name (instead of individual
+ * plant names), due when its thirstiest plant is due. Other tasks stay per plant.
  */
-export function mergeSharedPots(tasks: readonly CareTask[]): CareTask[] {
+export function mergeSharedPots(
+  tasks: readonly CareTask[],
+  pots?: ReadonlyMap<string, SharedPot>,
+): CareTask[] {
   const merged: CareTask[] = [];
-  const pots = new Map<string, CareTask>();
+  const byPot = new Map<string, CareTask>();
   for (const t of tasks) {
     const pot = t.plant.sharedPot;
     if (!pot || (t.task !== 'water' && t.task !== 'fertilize')) {
@@ -101,10 +109,10 @@ export function mergeSharedPots(tasks: readonly CareTask[]): CareTask[] {
       continue;
     }
     const key = `${pot}:${t.task}`;
-    const existing = pots.get(key);
+    const existing = byPot.get(key);
     if (!existing) {
       const first: CareTask = { ...t, members: [t.plant] };
-      pots.set(key, first);
+      byPot.set(key, first);
       merged.push(first);
       continue;
     }
@@ -113,17 +121,21 @@ export function mergeSharedPots(tasks: readonly CareTask[]): CareTask[] {
       Object.assign(existing, { ...t, members: existing.members });
     }
   }
-  for (const t of pots.values()) {
-    if (t.members && t.members.length > 1) {
-      const names = t.members.map((p) => displayName(p));
-      const list =
-        names.length === 2
-          ? names.join(' & ')
-          : `${names.slice(0, -1).join(', ')} & ${names.at(-1)}`;
-      t.name = `${list} (shared pot)`;
+  for (const t of byPot.values()) {
+    if (t.members && t.members.length > 1 && t.plant.sharedPot) {
+      const info = pots?.get(t.plant.sharedPot);
+      t.sharedPotId = t.plant.sharedPot;
+      t.name = potDisplayName(info);
+      t.potPhoto = info?.photoFile ?? null;
     }
   }
-  return merged;
+  return merged.sort(
+    (a, b) =>
+      a.days - b.days ||
+      (a.room?.sortOrder ?? 0) - (b.room?.sortOrder ?? 0) ||
+      a.name.localeCompare(b.name) ||
+      taskOrder(a.task) - taskOrder(b.task),
+  );
 }
 
 function taskOrder(task: Task): number {

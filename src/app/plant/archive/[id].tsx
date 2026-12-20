@@ -10,6 +10,7 @@ import { archivePlant, getPlant } from '@/db/garden';
 import { ARCHIVE_REASON, type ArchiveReason } from '@/db/types';
 import { useDbQuery } from '@/db/use-db-query';
 import { successFeedback } from '@/lib/haptics';
+import { deletePhotoFiles } from '@/lib/photos';
 import { alertSaveFailed } from '@/lib/save-failed';
 
 const REASONS = Object.keys(ARCHIVE_REASON) as ArchiveReason[];
@@ -29,7 +30,8 @@ export default function ArchivePlant() {
   const save = async () => {
     setBusy(true);
     try {
-      await archivePlant(db, plant.id, { reason, note });
+      const files = await archivePlant(db, plant.id, { reason, note });
+      deletePhotoFiles(files);
       successFeedback();
       router.dismissAll();
     } catch {

@@ -4,20 +4,35 @@ import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { displayName, getSpecies } from '@/catalog';
 import { Icon } from '@/components/icons/icon';
 import { PlantAvatar } from '@/components/plant-avatar';
+import { PotAvatar } from '@/components/pot-avatar';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Button, EmptyState, IconButton } from '@/components/ui';
 import { PRESSED_OPACITY, Radius, Spacing } from '@/constants/theme';
+import type { Plant, SharedPot } from '@/db/types';
 import { useSettings } from '@/db/use-settings';
 import { useGarden } from '@/hooks/use-garden';
 import { useToday } from '@/hooks/use-today';
 import { buildTasks, type CareTask } from '@/lib/care-tasks';
 import { LIGHT_LABEL } from '@/lib/light';
 import { describeDue } from '@/lib/schedule';
+import { potDisplayName } from '@/lib/shared-pots';
 import { useTheme } from '@/theme/theme-provider';
 
 const GAP = Spacing.three;
 const SIDE = Spacing.three + Spacing.one;
+
+type GridItem =
+  | { kind: 'plant'; key: string; name: string; plant: Plant; task: CareTask | undefined }
+  | {
+      kind: 'pot';
+      key: string;
+      potId: string;
+      pot: SharedPot | undefined;
+      name: string;
+      members: Plant[];
+      task: CareTask | undefined;
+    };
 
 export default function PlantsScreen() {
   const theme = useTheme();
@@ -88,11 +103,50 @@ export default function PlantsScreen() {
         />
       ) : (
         rooms.map((room) => {
-          const inRoom = plants
-            .filter((p) => p.roomId === room.id)
-            .map((p) => ({ plant: p, name: displayName(p), task: nextWater.get(p.id) }))
-            .sort((a, b) => a.name.localeCompare(b.name));
-          if (inRoom.length === 0) return null;
+          const roomPlants = plants.filter((p) => p.roomId === room.id);
+          if (roomPlants.length === 0) return null;
+
+          // Group plants that share a pot (2+ plants) into a single pot folder card.
+          const byPot = new Map<string, Plant[]>();
+          for (const p of roomPlants) {
+            if (!p.sharedPot) continue;
+            const list = byPot.get(p.sharedPot) ?? [];
+            list.push(p);
+            byPot.set(p.sharedPot, list);
+          }
+
+          const items: GridItem[] = [];
+          for (const p of roomPlants) {
+            if (p.sharedPot && (byPot.get(p.sharedPot)?.length ?? 0) > 1) continue;
+            items.push({
+              kind: 'plant',
+              key: `plant:${p.id}`,
+              name: displayName(p),
+              plant: p,
+              task: nextWater.get(p.id),
+            });
+          }
+          for (const [potId, members] of byPot) {
+            if (members.length < 2) continue;
+            members.sort((a, b) => displayName(a).localeCompare(displayName(b)));
+            const pot = garden.data!.pots.get(potId);
+            let soonest: CareTask | undefined;
+            for (const m of members) {
+              const t = nextWater.get(m.id);
+              if (t && (!soonest || t.days < soonest.days)) soonest = t;
+            }
+            items.push({
+              kind: 'pot',
+              key: `pot:${potId}`,
+              potId,
+              pot,
+              name: potDisplayName(pot),
+              members,
+              task: soonest,
+            });
+          }
+          items.sort((a, b) => a.name.localeCompare(b.name));
+
           return (
             <View key={room.id} style={styles.room}>
               <Pressable
@@ -114,77 +168,139 @@ export default function PlantsScreen() {
                 )}
               </Pressable>
               <View style={styles.grid}>
-                {inRoom.map(({ plant, name, task }) => (
-                  <Pressable
-                    key={plant.id}
-                    accessibilityRole="button"
-                    onPress={() =>
-                      router.push({ pathname: '/plant/[id]', params: { id: plant.id } })
-                    }
-                    style={({ pressed }) => [
-                      styles.card,
-                      { width: cardWidth, backgroundColor: theme.card, borderColor: theme.border },
-                      pressed && styles.pressed,
-                    ]}>
-                    <PlantAvatar
-                      photo={garden.data!.covers.get(plant.id)}
-                      groupId={plant.groupId}
-                      speciesId={plant.speciesId}
-                      size={cardWidth}
-                      radius={0}
-                    />
-                    <View style={styles.cardText}>
-                      <ThemedText type="name" numberOfLines={1}>
-                        {name}
-                      </ThemedText>
-                      <ThemedText
-                        type="caption"
-                        color="textSecondary"
-                        numberOfLines={1}
-                        style={!plant.nickname && styles.italic}>
-                        {plant.nickname
-                          ? (getSpecies(plant.speciesId)?.common[0] ?? ' ')
-                          : (getSpecies(plant.speciesId)?.scientific ?? ' ')}
-                      </ThemedText>
-                      {plant.sharedPot && (
-                        <View style={styles.due}>
-                          <Icon
-                            name="potted-plant"
-                            size={13}
-                            color={theme.textSecondary}
-                            duotone={false}
+                {items.map((item) => {
+                  if (item.kind === 'pot') {
+                    const { potId, pot, name, members, task } = item;
+                    return (
+                      <Pressable
+                        key={item.key}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${name}, pot folder with ${members.length} plants`}
+                        onPress={() =>
+                          router.push({ pathname: '/pot/[id]', params: { id: potId } })
+                        }
+                        style={({ pressed }) => [
+                          styles.card,
+                          {
+                            width: cardWidth,
+                            backgroundColor: theme.card,
+                            borderColor: theme.border,
+                          },
+                          pressed && styles.pressed,
+                        ]}>
+                        <View>
+                          <PotAvatar
+                            photoFile={pot?.photoFile}
+                            members={members}
+                            covers={garden.data!.covers}
+                            size={cardWidth}
+                            radius={0}
                           />
-                          <ThemedText type="caption" color="textSecondary">
-                            Shared pot
-                          </ThemedText>
+                          <View style={styles.potCountBadge}>
+                            <Icon name="potted-plant" size={13} color="#FFFFFF" duotone={false} />
+                            <ThemedText type="caption" style={styles.potCountText}>
+                              {members.length}
+                            </ThemedText>
+                          </View>
                         </View>
-                      )}
-                      {plant.propStage && (
-                        <View style={styles.due}>
-                          <Icon name="scissors" size={13} color={theme.tint} duotone={false} />
-                          <ThemedText type="caption" style={{ color: theme.tint }}>
-                            {plant.propStage === 'rooting'
-                              ? 'Cutting · rooting'
-                              : 'Cutting · rooted'}
+                        <View style={styles.cardText}>
+                          <ThemedText type="name" numberOfLines={1}>
+                            {name}
                           </ThemedText>
-                        </View>
-                      )}
-                      {!plant.propStage && task && (
-                        <View style={styles.due}>
-                          <Icon name="drop" size={13} color={dueColor(task.days)} duotone={false} />
-                          <ThemedText
-                            type="caption"
-                            style={{
-                              color: dueColor(task.days),
-                              fontWeight: task.days <= 0 ? 600 : 500,
-                            }}>
-                            {describeDue(task.days)}
+                          <ThemedText type="caption" color="textSecondary" numberOfLines={1}>
+                            {members.map(displayName).join(', ')}
                           </ThemedText>
+                          {task && (
+                            <View style={styles.due}>
+                              <Icon
+                                name="drop"
+                                size={13}
+                                color={dueColor(task.days)}
+                                duotone={false}
+                              />
+                              <ThemedText
+                                type="caption"
+                                style={{
+                                  color: dueColor(task.days),
+                                  fontWeight: task.days <= 0 ? 600 : 500,
+                                }}>
+                                {describeDue(task.days)}
+                              </ThemedText>
+                            </View>
+                          )}
                         </View>
-                      )}
-                    </View>
-                  </Pressable>
-                ))}
+                      </Pressable>
+                    );
+                  }
+                  const { plant, name, task } = item;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      accessibilityRole="button"
+                      onPress={() =>
+                        router.push({ pathname: '/plant/[id]', params: { id: plant.id } })
+                      }
+                      style={({ pressed }) => [
+                        styles.card,
+                        {
+                          width: cardWidth,
+                          backgroundColor: theme.card,
+                          borderColor: theme.border,
+                        },
+                        pressed && styles.pressed,
+                      ]}>
+                      <PlantAvatar
+                        photo={garden.data!.covers.get(plant.id)}
+                        groupId={plant.groupId}
+                        speciesId={plant.speciesId}
+                        size={cardWidth}
+                        radius={0}
+                      />
+                      <View style={styles.cardText}>
+                        <ThemedText type="name" numberOfLines={1}>
+                          {name}
+                        </ThemedText>
+                        <ThemedText
+                          type="caption"
+                          color="textSecondary"
+                          numberOfLines={1}
+                          style={!plant.nickname && styles.italic}>
+                          {plant.nickname
+                            ? (getSpecies(plant.speciesId)?.common[0] ?? ' ')
+                            : (getSpecies(plant.speciesId)?.scientific ?? ' ')}
+                        </ThemedText>
+                        {plant.propStage && (
+                          <View style={styles.due}>
+                            <Icon name="scissors" size={13} color={theme.tint} duotone={false} />
+                            <ThemedText type="caption" style={{ color: theme.tint }}>
+                              {plant.propStage === 'rooting'
+                                ? 'Cutting · rooting'
+                                : 'Cutting · rooted'}
+                            </ThemedText>
+                          </View>
+                        )}
+                        {!plant.propStage && task && (
+                          <View style={styles.due}>
+                            <Icon
+                              name="drop"
+                              size={13}
+                              color={dueColor(task.days)}
+                              duotone={false}
+                            />
+                            <ThemedText
+                              type="caption"
+                              style={{
+                                color: dueColor(task.days),
+                                fontWeight: task.days <= 0 ? 600 : 500,
+                              }}>
+                              {describeDue(task.days)}
+                            </ThemedText>
+                          </View>
+                        )}
+                      </View>
+                    </Pressable>
+                  );
+                })}
               </View>
             </View>
           );
@@ -215,6 +331,19 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   cardText: { padding: Spacing.three, paddingTop: Spacing.two + 2, gap: 1 },
+  potCountBadge: {
+    position: 'absolute',
+    top: Spacing.two,
+    right: Spacing.two,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.58)',
+  },
+  potCountText: { color: '#FFFFFF', fontWeight: 600 },
   due: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
   pressed: { opacity: PRESSED_OPACITY },
 });

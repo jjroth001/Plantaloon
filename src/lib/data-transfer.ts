@@ -64,12 +64,22 @@ export async function shareBackup(db: SQLiteDatabase): Promise<void> {
   const file = new File(Paths.cache, `plantaloon-backup-${todayString()}.jsonl`);
   file.create();
   file.write(JSON.stringify(header) + '\n');
-  for (const row of header.tables.photo) {
-    const name = String(row.file);
+  const written = new Set<string>();
+  const writePhoto = async (name: string) => {
+    if (written.has(name)) return;
     const source = photoFile(name);
-    if (!source.exists) continue;
+    if (!source.exists) return;
+    written.add(name);
     const data = await source.base64();
     file.write(JSON.stringify({ photo: name, data }) + '\n', { append: true });
+  };
+  for (const row of header.tables.photo) {
+    await writePhoto(String(row.file));
+  }
+  for (const row of header.tables.shared_pot) {
+    if (typeof row.photo_file === 'string' && row.photo_file) {
+      await writePhoto(row.photo_file);
+    }
   }
   await Sharing.shareAsync(file.uri, {
     mimeType: 'application/octet-stream',

@@ -109,6 +109,7 @@ function RootNavigator() {
         <Stack.Protected guard={onboarded}>
           <Stack.Screen name="(tabs)" options={{ animation: 'fade' }} />
           <Stack.Screen name="plant/[id]" options={{ headerShown: false }} />
+          <Stack.Screen name="pot/[id]" options={{ headerShown: false }} />
           <Stack.Screen name="plant/edit/[id]" options={{ ...sheet, title: 'Edit plant' }} />
           <Stack.Screen
             name="plant/cutting/[id]"

@@ -1,9 +1,16 @@
 import { randomUUID as mockRandomUUID } from 'crypto';
 
 import { speciesId } from '@/catalog';
-import { createPlant, createRoom, listJournal, loadGarden, type NewPlant } from '@/db/garden';
+import {
+  createPlant,
+  createRoom,
+  listJournal,
+  loadGarden,
+  setPotMates,
+  type NewPlant,
+} from '@/db/garden';
 import { getSettings } from '@/db/settings';
-import { waterEverythingDue } from '@/lib/care-actions';
+import { reminderPlan, waterEverythingDue } from '@/lib/care-actions';
 import { planReminders } from '@/lib/reminders';
 import { buildTasks } from '@/lib/care-tasks';
 import { openTestDatabase } from '@/test-utils/node-sqlite';
@@ -96,4 +103,21 @@ test('widget rows say which kind of task they are, for their color', async () =>
   await createPlant(db, plant(roomId, 'Fay'), T0);
   const model = buildWidgetModel(await loadGarden(db), await getSettings(db), today());
   expect(model.kind === 'ready' && model.rows.map((r) => r.tone)).toContain('water');
+});
+
+test('shared pots show their pot name in the widget and daily reminder', async () => {
+  const { db, roomId } = await setup();
+  const a = await createPlant(db, plant(roomId, 'Basil'), T0);
+  const b = await createPlant(db, plant(roomId, 'Mint'), T0);
+  await setPotMates(db, a, [b], T0, { name: 'Herb Planter' });
+  const garden = await loadGarden(db);
+  const settings = await getSettings(db);
+  const model = buildWidgetModel(garden, settings, today());
+  expect(model.kind).toBe('ready');
+  if (model.kind === 'ready') {
+    expect(model.rows.map((r) => r.name)).toEqual(['Herb Planter']);
+    expect(model.waterDue).toBe(2);
+  }
+  const { reminders } = reminderPlan(garden, settings, today(), T0 - 30 * 60_000);
+  expect(reminders[0].body).toBe('Water: Herb Planter');
 });

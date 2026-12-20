@@ -19,12 +19,14 @@ export type Spot = Room & {
   nearHeater: boolean;
   /** The plant's own light (or grow light) differs from the room's. */
   ownLight: boolean;
+  /** Growing in the ground outdoors, not in a movable pot. */
+  inGround?: boolean;
 };
 
 type PlantSpot = Pick<
   Plant,
   'spotLight' | 'spotLux' | 'spotGrowLight' | 'spotDraught' | 'nearHeater'
->;
+> & { inGround?: boolean };
 
 export function spotOf(room: Room, plant: PlantSpot): Spot {
   return {
@@ -35,6 +37,7 @@ export function spotOf(room: Room, plant: PlantSpot): Spot {
     draught: plant.spotDraught ?? room.draught,
     nearHeater: plant.nearHeater,
     ownLight: plant.spotLight != null || plant.spotGrowLight != null,
+    inGround: plant.inGround ?? false,
   };
 }
 
@@ -52,7 +55,7 @@ export function effectiveLight(room: Pick<Room, 'lightTier' | 'growLight'>): Lig
  */
 export function checkSpot(
   care: Pick<Care, 'humidity' | 'minTempC' | 'light'>,
-  room: Room & { nearHeater?: boolean },
+  room: Room & { nearHeater?: boolean; inGround?: boolean },
   options: { lows: number[] | null; month: number; unit: 'C' | 'F'; idealMaxC?: number },
 ): SpotCheck[] {
   const { lows, month, unit } = options;
@@ -115,17 +118,27 @@ export function checkSpot(
       const now = lows[month];
       const next = lows[(month + 1) % 12];
       if (now < care.minTempC) {
-        checks.push({
-          icon: 'snowflake',
-          tone: 'warn',
-          urgent: true,
-          text: `Nights near you are around ${formatTemp(now, unit)} this month, below its ${min} limit. Time to bring it inside.`,
-        });
+        if (room.inGround) {
+          checks.push({
+            icon: 'snowflake',
+            tone: 'warn',
+            text: `Nights near you are around ${formatTemp(now, unit)} this month, below its ${min} limit. Protect it from frost if needed.`,
+          });
+        } else {
+          checks.push({
+            icon: 'snowflake',
+            tone: 'warn',
+            urgent: true,
+            text: `Nights near you are around ${formatTemp(now, unit)} this month, below its ${min} limit. Time to bring it inside.`,
+          });
+        }
       } else if (next < care.minTempC) {
         checks.push({
           icon: 'thermometer-cold',
           tone: 'warn',
-          text: `Nights drop below ${min} next month. Plan to bring it inside soon.`,
+          text: room.inGround
+            ? `Nights drop below ${min} next month. Plan frost protection if needed.`
+            : `Nights drop below ${min} next month. Plan to bring it inside soon.`,
         });
       } else {
         checks.push({ icon: 'sun-horizon', tone: 'good', text: 'Warm enough outside this month.' });
@@ -134,7 +147,9 @@ export function checkSpot(
       checks.push({
         icon: 'thermometer-cold',
         tone: 'warn',
-        text: `Outdoors: bring it in before nights drop below ${min}. Share your rough area in Settings for local months.`,
+        text: room.inGround
+          ? `Outdoors in the ground: protect it before nights drop below ${min}. Share your rough area in Settings for local months.`
+          : `Outdoors: bring it in before nights drop below ${min}. Share your rough area in Settings for local months.`,
       });
     }
     if (care.light.max !== 'very_high' && room.lightTier === 'very_high') {
@@ -152,4 +167,32 @@ export function checkSpot(
       checks.push({ icon: 'check-circle', tone: 'good', text: `${room.name} suits it well.` });
   }
   return checks;
+}
+
+/**
+ * Whether a "bring inside" cold alert checked off at `coldDismissedAt` still covers the
+ * current cold spell. Stays dismissed until at least one warm month passes (or 12 months
+ * pass if every month is below `minTempC`), then warns again next cold season.
+ */
+export function isColdDismissed(
+  coldDismissedAt: number | null,
+  lows: readonly number[],
+  minTempC: number,
+  today: string,
+): boolean {
+  if (coldDismissedAt == null) return false;
+  const [year, monthOne] = today.split('-').map(Number);
+  let y = year;
+  let m = monthOne - 1;
+  if (lows[m] >= minTempC) return false;
+  // Walk backward to the first month of this uninterrupted cold spell.
+  for (let steps = 0; steps < 11; steps++) {
+    const prevM = (m + 11) % 12;
+    const prevY = m === 0 ? y - 1 : y;
+    if (lows[prevM] >= minTempC) break;
+    y = prevY;
+    m = prevM;
+  }
+  const spellStart = new Date(y, m, 1).getTime();
+  return coldDismissedAt >= spellStart;
 }

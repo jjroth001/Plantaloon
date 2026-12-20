@@ -4,34 +4,46 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { displayName } from '@/catalog';
 import { Icon } from '@/components/icons/icon';
 import { PlantAvatar } from '@/components/plant-avatar';
+import { PotAvatar } from '@/components/pot-avatar';
 import { ThemedText } from '@/components/themed-text';
 import { Card, Divider, pressedStyle } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import type { Garden } from '@/db/garden';
 import type { Plant } from '@/db/types';
 import { potMismatch } from '@/lib/pot-mismatch';
+import { potDisplayName } from '@/lib/shared-pots';
 import { useTheme } from '@/theme/theme-provider';
 
 /** For a plant sharing a pot: who else is in it, and a warning if their needs clash. */
 export function SharedPotCard({ plant, garden }: { plant: Plant; garden: Garden }) {
   const theme = useTheme();
   if (!plant.sharedPot) return null;
-  const members = garden.plants.filter((p) => p.sharedPot === plant.sharedPot);
+  const potId = plant.sharedPot;
+  const members = garden.plants.filter((p) => p.sharedPot === potId);
   const others = members.filter((p) => p.id !== plant.id);
   if (others.length === 0) return null;
+  const pot = garden.pots.get(potId);
+  const name = potDisplayName(pot);
   const warning = potMismatch(members);
 
   return (
     <Card>
-      <View style={styles.row}>
-        <Icon name="potted-plant" size={24} color={theme.tint} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${name}, open pot folder`}
+        onPress={() => router.push({ pathname: '/pot/[id]', params: { id: potId } })}
+        style={({ pressed }) => [styles.row, pressed && pressedStyle]}>
+        <PotAvatar photoFile={pot?.photoFile} members={members} covers={garden.covers} size={40} />
         <View style={styles.flex}>
-          <ThemedText type="subheading">Shares a pot</ThemedText>
+          <ThemedText type="subheading" numberOfLines={1}>
+            {name}
+          </ThemedText>
           <ThemedText type="caption" color="textSecondary">
             Watering and feeding happen together for everything in this pot.
           </ThemedText>
         </View>
-      </View>
+        <Icon name="caret-right" size={18} color={theme.textSecondary} duotone={false} />
+      </Pressable>
       {others.map((other, i) => (
         <View key={other.id} style={styles.gap}>
           {i > 0 && <Divider />}

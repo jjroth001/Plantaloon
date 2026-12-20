@@ -48,7 +48,7 @@ export type WidgetModel =
 /** What the home-screen widget shows today. Plain data, so it's easy to test and compare. */
 export function buildWidgetModel(garden: Garden, settings: Settings, today: string): WidgetModel {
   if (garden.plants.length === 0) return { kind: 'empty' };
-  const tasks = mergeSharedPots(buildTasks(garden, settings.hemisphere, today));
+  const tasks = mergeSharedPots(buildTasks(garden, settings.hemisphere, today), garden.pots);
   const due = tasks.filter((t) => t.days <= 0);
   const upcoming = tasks.filter((t) => t.days > 0);
   const soonest = upcoming.length ? Math.min(...upcoming.map((t) => t.days)) : null;

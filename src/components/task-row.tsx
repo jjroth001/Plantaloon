@@ -5,6 +5,7 @@ import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanim
 
 import { Icon } from '@/components/icons/icon';
 import { PlantAvatar } from '@/components/plant-avatar';
+import { PotAvatar } from '@/components/pot-avatar';
 import { ThemedText } from '@/components/themed-text';
 import { PRESSED_OPACITY, Spacing } from '@/constants/theme';
 import { useTaskColors } from '@/hooks/use-task-colors';
@@ -38,21 +39,30 @@ export function TaskRow({
   const onColor = task.task === 'water' || task.task === 'fertilize' ? theme.onTask : theme.onTint;
   const label = taskLabel(task.task, task.label);
   const late = task.days < 0;
+  const isPot = Boolean(task.sharedPotId && task.members && task.members.length > 1);
 
   return (
     <Animated.View layout={LinearTransition.duration(220)} style={styles.wrap}>
       <View style={styles.row}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`${task.name}, open plant`}
-          onPress={() => router.push({ pathname: '/plant/[id]', params: { id: task.plant.id } })}
+          accessibilityLabel={isPot ? `${task.name}, open pot` : `${task.name}, open plant`}
+          onPress={() =>
+            isPot && task.sharedPotId
+              ? router.push({ pathname: '/pot/[id]', params: { id: task.sharedPotId } })
+              : router.push({ pathname: '/plant/[id]', params: { id: task.plant.id } })
+          }
           style={({ pressed }) => [styles.main, pressed && styles.pressed]}>
-          <PlantAvatar
-            photo={task.cover}
-            groupId={task.plant.groupId}
-            speciesId={task.plant.speciesId}
-            size={48}
-          />
+          {isPot ? (
+            <PotAvatar photoFile={task.potPhoto} members={task.members} size={48} />
+          ) : (
+            <PlantAvatar
+              photo={task.cover}
+              groupId={task.plant.groupId}
+              speciesId={task.plant.speciesId}
+              size={48}
+            />
+          )}
           <View style={styles.text}>
             <ThemedText type="name" numberOfLines={1}>
               {task.name}

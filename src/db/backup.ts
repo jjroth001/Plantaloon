@@ -7,12 +7,21 @@ import { transaction } from './transaction';
  * Backups are JSON Lines: the first line holds every database row; each following line holds
  * one photo, base64-encoded. One line per photo keeps memory use down while writing.
  */
-/** 2: custom tasks, pot material, room conditions, health, cuttings. 3: pot diameter, shared pots. */
-export const BACKUP_FORMAT = 6;
+/** 2: custom tasks, pot material, room conditions, health, cuttings. 3: pot diameter, shared pots. 7: shared pot folders, cold dismissals. */
+export const BACKUP_FORMAT = 7;
 
-const TABLES = ['room', 'plant', 'schedule', 'entry', 'photo', 'setting', 'wish'] as const;
+const TABLES = [
+  'room',
+  'plant',
+  'shared_pot',
+  'schedule',
+  'entry',
+  'photo',
+  'setting',
+  'wish',
+] as const;
 /** Tables older backups may not have (added after the first release). */
-const OPTIONAL_TABLES = new Set<string>(['wish']);
+const OPTIONAL_TABLES = new Set<string>(['wish', 'shared_pot']);
 type TableName = (typeof TABLES)[number];
 
 type Row = Record<string, string | number | null>;
@@ -65,6 +74,7 @@ const COLUMNS: Record<TableName, readonly string[]> = {
     'pot_material',
     'pot_diameter_cm',
     'shared_pot',
+    'cold_dismissed_at',
     'in_ground',
     'spot_light_tier',
     'spot_light_lux',
@@ -80,6 +90,15 @@ const COLUMNS: Record<TableName, readonly string[]> = {
     'parent_id',
     'prop_stage',
     'prop_method',
+    'created_at',
+    'updated_at',
+  ],
+  shared_pot: [
+    'id',
+    'name',
+    'photo_file',
+    'photo_width',
+    'photo_height',
     'created_at',
     'updated_at',
   ],
@@ -162,7 +181,7 @@ export function parsePhotoLine(line: string): PhotoLine | null {
 export async function restoreTables(db: SQLiteDatabase, backup: BackupHeader): Promise<void> {
   await transaction(db, async () => {
     await db.execAsync(
-      `DELETE FROM photo WHERE 1; DELETE FROM entry WHERE 1; DELETE FROM schedule WHERE 1; DELETE FROM plant WHERE 1; DELETE FROM room WHERE 1; DELETE FROM wish WHERE 1;
+      `DELETE FROM photo WHERE 1; DELETE FROM entry WHERE 1; DELETE FROM schedule WHERE 1; DELETE FROM plant WHERE 1; DELETE FROM shared_pot WHERE 1; DELETE FROM room WHERE 1; DELETE FROM wish WHERE 1;
        DELETE FROM setting WHERE key NOT IN (${[...LOCAL_SETTINGS].map((k) => `'${k}'`).join(', ')});`,
     );
     for (const table of TABLES) {
@@ -172,19 +191,39 @@ export async function restoreTables(db: SQLiteDatabase, backup: BackupHeader): P
         if (table === 'setting' && LOCAL_SETTINGS.has(String(row.key))) continue;
         // A photo's file name later becomes a path: plain names only.
         if (table === 'photo' && !isSafePhotoName(String(row.file))) continue;
+        if (table === 'shared_pot' && row.photo_file != null && !isSafePhotoName(String(row.photo_file))) {
+          await db.runAsync(
+            sql,
+            ...columns.map((c) =>
+              c === 'photo_file' || c === 'photo_width' || c === 'photo_height'
+                ? null
+                : (row[c] ?? COLUMN_DEFAULTS[c] ?? null),
+            ),
+          );
+          continue;
+        }
         await db.runAsync(sql, ...columns.map((c) => row[c] ?? COLUMN_DEFAULTS[c] ?? null));
       }
     }
+    // Older backups (before shared_pot existed) still have plant.shared_pot ids: create rows for them.
+    await db.execAsync(
+      `INSERT OR IGNORE INTO shared_pot (id, name, created_at, updated_at)
+       SELECT shared_pot, NULL, MIN(created_at), MAX(updated_at)
+       FROM plant
+       WHERE shared_pot IS NOT NULL
+       GROUP BY shared_pot`,
+    );
   });
 }
 
 export type BackupSummary = { plants: number; entries: number; photos: number };
 
 export function summarize(backup: BackupHeader): BackupSummary {
+  const potPhotos = backup.tables.shared_pot.filter((p) => p.photo_file != null).length;
   return {
     plants: backup.tables.plant.length,
     entries: backup.tables.entry.length,
-    photos: backup.tables.photo.length,
+    photos: backup.tables.photo.length + potPhotos,
   };
 }
 
@@ -192,7 +231,7 @@ export function summarize(backup: BackupHeader): BackupSummary {
 export async function eraseAllData(db: SQLiteDatabase): Promise<void> {
   await transaction(db, async () => {
     await db.execAsync(
-      'DELETE FROM photo WHERE 1; DELETE FROM entry WHERE 1; DELETE FROM schedule WHERE 1; DELETE FROM plant WHERE 1; DELETE FROM room WHERE 1; DELETE FROM wish WHERE 1; DELETE FROM setting WHERE 1;',
+      'DELETE FROM photo WHERE 1; DELETE FROM entry WHERE 1; DELETE FROM schedule WHERE 1; DELETE FROM plant WHERE 1; DELETE FROM shared_pot WHERE 1; DELETE FROM room WHERE 1; DELETE FROM wish WHERE 1; DELETE FROM setting WHERE 1;',
     );
   });
   // Reclaims the space; if it can't run right now, the data is already gone anyway.

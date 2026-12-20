@@ -23,6 +23,7 @@ import type {
   RoomHumidity,
   RoomWarmth,
   Schedule,
+  SharedPot,
   Task,
 } from './types';
 
@@ -55,6 +56,7 @@ type PlantRow = {
   pot_material: string;
   pot_diameter_cm: number | null;
   shared_pot: string | null;
+  cold_dismissed_at: number | null;
   in_ground: number | null;
   spot_light_tier: string | null;
   spot_light_lux: number | null;
@@ -70,6 +72,16 @@ type PlantRow = {
   parent_id: string | null;
   prop_stage: string | null;
   prop_method: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+type SharedPotRow = {
+  id: string;
+  name: string | null;
+  photo_file: string | null;
+  photo_width: number | null;
+  photo_height: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -137,6 +149,7 @@ const toPlant = (r: PlantRow): Plant => ({
   potMaterial: oneOf(r.pot_material, Object.keys(POT_MATERIAL) as PotMaterial[], 'plastic'),
   potDiameterCm: r.pot_diameter_cm,
   sharedPot: r.shared_pot,
+  coldDismissedAt: r.cold_dismissed_at ?? null,
   inGround: r.in_ground === 1,
   spotLight: oneOf(r.spot_light_tier, LIGHT_TIERS, null),
   spotLux: r.spot_light_lux,
@@ -152,6 +165,16 @@ const toPlant = (r: PlantRow): Plant => ({
   parentId: r.parent_id,
   propStage: r.prop_stage as PropStage | null,
   propMethod: r.prop_method as PropagationId | null,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const toSharedPot = (r: SharedPotRow): SharedPot => ({
+  id: r.id,
+  name: r.name,
+  photoFile: r.photo_file,
+  photoWidth: r.photo_width,
+  photoHeight: r.photo_height,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -462,6 +485,7 @@ export type PlantPatch = Partial<
     | 'potMaterial'
     | 'potDiameterCm'
     | 'inGround'
+    | 'coldDismissedAt'
     | 'spotLight'
     | 'spotLux'
     | 'spotGrowLight'
@@ -484,6 +508,7 @@ const PLANT_COLUMNS: Record<keyof PlantPatch, string> = {
   potMaterial: 'pot_material',
   potDiameterCm: 'pot_diameter_cm',
   inGround: 'in_ground',
+  coldDismissedAt: 'cold_dismissed_at',
   spotLight: 'spot_light_tier',
   spotLux: 'spot_light_lux',
   spotGrowLight: 'spot_grow_light',
@@ -527,20 +552,16 @@ export async function deletePlant(db: SQLiteDatabase, id: string): Promise<strin
     'SELECT shared_pot FROM plant WHERE id = ?',
     id,
   );
+  const deletedFiles = photos.map((p) => p.file);
   await transaction(db, async () => {
     await db.runAsync('UPDATE plant SET parent_id = NULL WHERE parent_id = ?', id);
     await db.runAsync('DELETE FROM plant WHERE id = ?', id);
     if (pot?.shared_pot) {
-      const left = await db.getAllAsync<{ id: string }>(
-        'SELECT id FROM plant WHERE shared_pot = ?',
-        pot.shared_pot,
-      );
-      if (left.length === 1) {
-        await db.runAsync('UPDATE plant SET shared_pot = NULL WHERE id = ?', left[0].id);
-      }
+      const potPhoto = await dissolvePotIfSingle(db, pot.shared_pot);
+      if (potPhoto) deletedFiles.push(potPhoto);
     }
   });
-  return photos.map((p) => p.file);
+  return deletedFiles;
 }
 
 // --- Schedules --------------------------------------------------------------
@@ -635,14 +656,15 @@ export async function listArchived(db: SQLiteDatabase): Promise<Plant[]> {
 
 /**
  * Moves a plant to the archive: no more reminders, but its journal and photos stay. It leaves
- * any shared pot.
+ * any shared pot. Returns any orphaned shared-pot photo files to delete.
  */
 export async function archivePlant(
   db: SQLiteDatabase,
   id: string,
   input: { reason: ArchiveReason; note: string | null },
   now = Date.now(),
-): Promise<void> {
+): Promise<string[]> {
+  const deletedFiles: string[] = [];
   await transaction(db, async () => {
     const row = await db.getFirstAsync<{ shared_pot: string | null }>(
       'SELECT shared_pot FROM plant WHERE id = ?',
@@ -658,15 +680,11 @@ export async function archivePlant(
       id,
     );
     if (row?.shared_pot) {
-      const left = await db.getAllAsync<{ id: string }>(
-        'SELECT id FROM plant WHERE shared_pot = ?',
-        row.shared_pot,
-      );
-      if (left.length === 1) {
-        await db.runAsync('UPDATE plant SET shared_pot = NULL WHERE id = ?', left[0].id);
-      }
+      const potPhoto = await dissolvePotIfSingle(db, row.shared_pot);
+      if (potPhoto) deletedFiles.push(potPhoto);
     }
   });
+  return deletedFiles;
 }
 
 /**
@@ -697,6 +715,136 @@ export async function restorePlant(db: SQLiteDatabase, id: string, now = Date.no
 
 /** Tasks that are really about the pot's soil, so shared pots do them together. */
 const SHARED_TASKS = new Set<Task>(['water', 'fertilize']);
+
+export async function listSharedPots(db: SQLiteDatabase): Promise<SharedPot[]> {
+  const rows = await db.getAllAsync<SharedPotRow>('SELECT * FROM shared_pot ORDER BY created_at');
+  return rows.map(toSharedPot);
+}
+
+export async function getSharedPot(db: SQLiteDatabase, id: string): Promise<SharedPot | null> {
+  const row = await db.getFirstAsync<SharedPotRow>('SELECT * FROM shared_pot WHERE id = ?', id);
+  return row ? toSharedPot(row) : null;
+}
+
+/**
+ * Updates a shared pot's name and/or photo. Returns the previous photo file name if it was
+ * replaced or removed, for the caller to delete from disk.
+ */
+export async function updateSharedPot(
+  db: SQLiteDatabase,
+  id: string,
+  patch: {
+    name?: string | null;
+    photo?: { file: string; width: number; height: number } | null;
+  },
+  now = Date.now(),
+): Promise<string | null> {
+  let oldPhoto: string | null = null;
+  await transaction(db, async () => {
+    await db.runAsync(
+      'INSERT OR IGNORE INTO shared_pot (id, name, created_at, updated_at) VALUES (?, NULL, ?, ?)',
+      id,
+      now,
+      now,
+    );
+    if (patch.photo !== undefined) {
+      const prev = await db.getFirstAsync<{ photo_file: string | null }>(
+        'SELECT photo_file FROM shared_pot WHERE id = ?',
+        id,
+      );
+      if (prev?.photo_file && prev.photo_file !== patch.photo?.file) {
+        oldPhoto = prev.photo_file;
+      }
+      await db.runAsync(
+        `UPDATE shared_pot SET photo_file = ?, photo_width = ?, photo_height = ?, updated_at = ?
+         WHERE id = ?`,
+        patch.photo?.file ?? null,
+        patch.photo?.width ?? null,
+        patch.photo?.height ?? null,
+        now,
+        id,
+      );
+    }
+    if (patch.name !== undefined) {
+      await db.runAsync(
+        'UPDATE shared_pot SET name = ?, updated_at = ? WHERE id = ?',
+        patch.name?.trim() || null,
+        now,
+        id,
+      );
+    }
+  });
+  return oldPhoto;
+}
+
+/**
+ * If a shared pot now has fewer than two plants, unlink any lone survivor and delete the pot
+ * row. Returns the pot's photo file name if one was deleted.
+ */
+async function dissolvePotIfSingle(db: SQLiteDatabase, potId: string): Promise<string | null> {
+  const left = await db.getAllAsync<{ id: string }>(
+    'SELECT id FROM plant WHERE shared_pot = ?',
+    potId,
+  );
+  if (left.length > 1) return null;
+  if (left.length === 1) {
+    await db.runAsync('UPDATE plant SET shared_pot = NULL WHERE id = ?', left[0].id);
+  }
+  const pot = await db.getFirstAsync<{ photo_file: string | null }>(
+    'SELECT photo_file FROM shared_pot WHERE id = ?',
+    potId,
+  );
+  await db.runAsync('DELETE FROM shared_pot WHERE id = ?', potId);
+  return pot?.photo_file ?? null;
+}
+
+export type ColdDismissalSnapshot = { plantId: string; coldDismissedAt: number | null };
+
+/**
+ * Marks the "bring inside" cold alert as completed for these plants (and their pot-mates).
+ * Returns the previous values so Undo can restore them.
+ */
+export async function dismissColdWarning(
+  db: SQLiteDatabase,
+  plantIds: readonly string[],
+  at = Date.now(),
+): Promise<ColdDismissalSnapshot[]> {
+  const all = new Set<string>();
+  for (const id of plantIds) for (const mate of await potMates(db, id)) all.add(mate);
+  const ids = [...all];
+  if (ids.length === 0) return [];
+  const marks = ids.map(() => '?').join(',');
+  const rows = await db.getAllAsync<{ id: string; cold_dismissed_at: number | null }>(
+    `SELECT id, cold_dismissed_at FROM plant WHERE id IN (${marks})`,
+    ...ids,
+  );
+  await db.runAsync(
+    `UPDATE plant SET cold_dismissed_at = ?, updated_at = ? WHERE id IN (${marks})`,
+    at,
+    at,
+    ...ids,
+  );
+  return rows.map((r) => ({ plantId: r.id, coldDismissedAt: r.cold_dismissed_at }));
+}
+
+/** Undoes a cold-alert completion by restoring each plant's previous `coldDismissedAt`. */
+export async function restoreColdWarning(
+  db: SQLiteDatabase,
+  previous: readonly ColdDismissalSnapshot[],
+  now = Date.now(),
+): Promise<void> {
+  if (previous.length === 0) return;
+  await transaction(db, async () => {
+    for (const item of previous) {
+      await db.runAsync(
+        'UPDATE plant SET cold_dismissed_at = ?, updated_at = ? WHERE id = ?',
+        item.coldDismissedAt,
+        now,
+        item.plantId,
+      );
+    }
+  });
+}
 
 /** Every plant in the same pot as this one (itself included). */
 export async function potMates(db: SQLiteDatabase, plantId: string): Promise<string[]> {
@@ -776,25 +924,32 @@ export async function syncPotDetails(
 }
 
 /**
- * Puts a plant in a pot with `mateIds` (or on its own when empty). Pots left with a single
- * plant stop being shared. The pot's watering and feeding are lined up: the shortest interval
- * among them wins (the thirstiest plant sets the pace), on if any had it on.
+ * Puts a plant in a pot with `mateIds` (or on its own when empty). Keeps an existing shared pot's
+ * name and photo when members are added or removed. Pots left with a single plant stop being
+ * shared. The pot's watering and feeding are lined up: the shortest interval among them wins
+ * (the thirstiest plant sets the pace), on if any had it on. Returns any orphaned pot photo files.
  */
 export async function setPotMates(
   db: SQLiteDatabase,
   plantId: string,
   mateIds: readonly string[],
   now = Date.now(),
-): Promise<void> {
+  options?: { name?: string | null },
+): Promise<string[]> {
+  const deletedFiles: string[] = [];
   await transaction(db, async () => {
     const members = [plantId, ...mateIds.filter((id) => id !== plantId)];
     const affected = new Set<string>();
+    const existingByPlant = new Map<string, string>();
     for (const id of members) {
       const row = await db.getFirstAsync<{ shared_pot: string | null }>(
         'SELECT shared_pot FROM plant WHERE id = ?',
         id,
       );
-      if (row?.shared_pot) affected.add(row.shared_pot);
+      if (row?.shared_pot) {
+        affected.add(row.shared_pot);
+        existingByPlant.set(id, row.shared_pot);
+      }
     }
     // Everyone involved leaves their old pots first.
     await db.runAsync(
@@ -803,7 +958,43 @@ export async function setPotMates(
       ...members,
     );
     if (members.length > 1) {
-      const pot = newId();
+      // Reuse the plant's existing pot (or the first mate's existing pot) so its name & photo stay.
+      const ownPot = existingByPlant.get(plantId) ?? null;
+      let pot = ownPot;
+      if (!pot) {
+        for (const id of members) {
+          const existing = existingByPlant.get(id);
+          if (existing) {
+            pot = existing;
+            break;
+          }
+        }
+      }
+      // If we're reusing `plantId`'s pot, anyone previously in it who was unchecked leaves it.
+      if (ownPot) {
+        await db.runAsync(
+          `UPDATE plant SET shared_pot = NULL, updated_at = ?
+           WHERE shared_pot = ? AND id NOT IN (${members.map(() => '?').join(',')})`,
+          now,
+          ownPot,
+          ...members,
+        );
+      }
+      pot ??= newId();
+      await db.runAsync(
+        'INSERT OR IGNORE INTO shared_pot (id, name, created_at, updated_at) VALUES (?, NULL, ?, ?)',
+        pot,
+        now,
+        now,
+      );
+      if (options?.name !== undefined) {
+        await db.runAsync(
+          'UPDATE shared_pot SET name = ?, updated_at = ? WHERE id = ?',
+          options.name?.trim() || null,
+          now,
+          pot,
+        );
+      }
       await db.runAsync(
         `UPDATE plant SET shared_pot = ?, updated_at = ? WHERE id IN (${members.map(() => '?').join(',')})`,
         pot,
@@ -831,17 +1022,13 @@ export async function setPotMates(
         }
       }
     }
-    // A pot someone left with only one plant in it is just that plant's pot again.
-    for (const pot of affected) {
-      const left = await db.getAllAsync<{ id: string }>(
-        'SELECT id FROM plant WHERE shared_pot = ?',
-        pot,
-      );
-      if (left.length === 1) {
-        await db.runAsync('UPDATE plant SET shared_pot = NULL WHERE id = ?', left[0].id);
-      }
+    // A pot someone left with only one (or zero) plants in it is no longer shared.
+    for (const oldPot of affected) {
+      const potPhoto = await dissolvePotIfSingle(db, oldPot);
+      if (potPhoto) deletedFiles.push(potPhoto);
     }
   });
+  return deletedFiles;
 }
 
 // --- Journal ----------------------------------------------------------------
@@ -1167,6 +1354,8 @@ export type Garden = {
   plants: Plant[];
   /** Plants in the archive, most recent first. */
   archived: Plant[];
+  /** Shared pot metadata (name and optional photo), keyed by `sharedPot` id. */
+  pots: Map<string, SharedPot>;
   schedules: Schedule[];
   /** Keyed by `${plantId}:${task}`. */
   history: Map<string, TaskHistory>;
@@ -1178,11 +1367,12 @@ export type Garden = {
 export const historyKey = (plantId: string, task: Task) => `${plantId}:${task}`;
 
 export async function loadGarden(db: SQLiteDatabase): Promise<Garden> {
-  const [rooms, plants, archived, scheduleRows, doneRows, skipRows, covers, healthRows] =
+  const [rooms, plants, archived, potList, scheduleRows, doneRows, skipRows, covers, healthRows] =
     await Promise.all([
       listRooms(db),
       listPlants(db),
       listArchived(db),
+      listSharedPots(db),
       db.getAllAsync<ScheduleRow>('SELECT * FROM schedule'),
       // With MAX(), SQLite takes the other columns from the row that holds the maximum.
       db.getAllAsync<{
@@ -1240,6 +1430,7 @@ export async function loadGarden(db: SQLiteDatabase): Promise<Garden> {
     rooms,
     plants,
     archived,
+    pots: new Map(potList.map((p) => [p.id, p])),
     schedules: scheduleRows.map(toSchedule),
     history,
     covers,

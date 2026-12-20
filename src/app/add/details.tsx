@@ -83,6 +83,7 @@ export default function AddPlantDetails() {
     potDiameter: '',
     inGround: false,
     potMates: [],
+    potName: '',
     extras: [],
     water: { enabled: true, intervalDays: care.water.days },
     fertilize: { enabled: care.fertilize != null, intervalDays: care.fertilize?.days ?? 30 },
@@ -192,7 +193,10 @@ export default function AddPlantDetails() {
         lastWatered: watered,
       });
       if (form.potMates.length && !ground) {
-        await setPotMates(db, id, form.potMates);
+        const orphaned = await setPotMates(db, id, form.potMates, undefined, {
+          name: form.potName,
+        });
+        deletePhotoFiles(orphaned);
         // The pot already has a spot; the new plant's pot details are shared from here.
         await adoptSpot(db, id, form.potMates[0]);
         await syncPotDetails(db, id);
@@ -314,6 +318,7 @@ export default function AddPlantDetails() {
             rooms={roomList}
             unit={unit}
             mateCandidates={(plants.data ?? []).filter((p) => !p.propStage)}
+            pots={garden.data?.pots}
             namePlaceholder={species?.common[0] ?? 'e.g. Fern by the window'}
             pausedInWinter={!(care.fertilize?.winter ?? false)}
             section={step}

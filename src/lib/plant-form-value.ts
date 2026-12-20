@@ -31,6 +31,8 @@ export type PlantFormValue = {
   inGround: boolean;
   /** Other plants growing in the same pot. */
   potMates: string[];
+  /** Custom name for the shared pot folder (used when `potMates` is non-empty). */
+  potName?: string;
   water: ScheduleValue;
   fertilize: ScheduleValue;
   extras: ExtraTask[];
@@ -88,10 +90,11 @@ export function sectionSummary(
         ? `${formatDiameter(width, context.unit)} ${context.unit} wide`
         : SIZE_LABEL[value.potSize];
       const mates = context.plants.filter((p) => value.potMates.includes(p.id)).map(displayName);
+      const potTitle = value.potName?.trim();
       return [
         `${size}, ${POT_MATERIAL[value.potMaterial].label.toLowerCase()}`,
         value.potDrainage ? null : 'no drainage',
-        mates.length ? `shares with ${mates.join(', ')}` : null,
+        mates.length ? (potTitle ? potTitle : `shares with ${mates.join(', ')}`) : null,
       ]
         .filter(Boolean)
         .join(' · ');
